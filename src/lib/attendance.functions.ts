@@ -128,7 +128,7 @@ function readSettings(raw: unknown): Settings {
     overtimeMinMinutes: clampNum(obj.overtimeMinMinutes, 0, 240, DEFAULT_SETTINGS.overtimeMinMinutes),
     lateMinutes: clampNum(obj.lateMinutes, 0, 180, DEFAULT_SETTINGS.lateMinutes),
     ...readDayThresholds(obj),
-    maxCorrections: clampNum(obj.maxCorrections, 0, 20, DEFAULT_SETTINGS.maxCorrections),
+    maxCorrections: clampNum(obj.maxCorrections, 0, 100, DEFAULT_SETTINGS.maxCorrections),
     standardDays: clampNum(obj.standardDays, 20, 31, DEFAULT_SETTINGS.standardDays),
     sundayRate: clampRate(obj.sundayRate, DEFAULT_SETTINGS.sundayRate),
     holidayRate: clampRate(obj.holidayRate, DEFAULT_SETTINGS.holidayRate),

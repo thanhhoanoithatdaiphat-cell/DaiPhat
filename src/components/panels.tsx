@@ -2849,7 +2849,7 @@ export function SettingsForm({ data, onChanged }: { data: WorkspaceData; onChang
         </label>
         <label className="space-y-1 text-sm">
           Đơn sửa / tháng
-          <input className={fieldClass} type="number" min={0} max={20} value={settings.maxCorrections} onChange={(e) => setSettings({ ...settings, maxCorrections: Number(e.target.value) })} />
+          <input className={fieldClass} type="number" min={0} max={100} value={settings.maxCorrections} onChange={(e) => setSettings({ ...settings, maxCorrections: Number(e.target.value) })} />
         </label>
       </div>
       <div className="grid grid-cols-2 gap-3">

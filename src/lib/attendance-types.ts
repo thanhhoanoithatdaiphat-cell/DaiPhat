@@ -221,6 +221,8 @@ export type WorkspaceData = {
   settings: Settings;
   locations: LocationRow[];
   today: PunchRow[];
+  /** Hôm nay có đơn sửa giờ vào đang chờ duyệt (chưa có dòng vào): vẫn cho bấm Ra ca, quản trị duyệt sau. */
+  pendingInToday: boolean;
   teamToday: PersonRow[];
   pendingCount: number;
   offsiteToday: PunchRow[];

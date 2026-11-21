@@ -451,9 +451,13 @@ export function PunchPanel({
   const insideLoc = pendingLoc ? (active.find((loc) => distanceM(pendingLoc.lat, pendingLoc.lng, loc.lat, loc.lng) <= loc.radiusMeters) ?? null) : null;
   const last = data.today[data.today.length - 1];
   const clock = useClock();
-  const primary: "in" | "out" = last?.type === "in" ? "out" : "in";
+  // Đã gửi đơn sửa giờ vào (chờ duyệt) mà chưa có dòng vào: coi như đã vào ca, nút chuyển sang Ra ca.
+  const hasInRow = data.today.some((row) => row.type === "in");
+  const hasOutRow = data.today.some((row) => row.type === "out");
+  const pendingIn = !!data.pendingInToday && !hasInRow;
+  const primary: "in" | "out" = last?.type === "in" || (pendingIn && !hasOutRow) ? "out" : "in";
   // Mỗi ngày chỉ một lượt vào và một lượt ra: đủ cả hai thì khóa nút, tránh bấm nhầm.
-  const dayDone = data.today.some((row) => row.type === "in") && data.today.some((row) => row.type === "out");
+  const dayDone = (hasInRow || pendingIn) && hasOutRow;
   const { geo, restart: restartGeo } = useGeoWatch();
   const guideShown = useRef(false);
   const [guide, setGuide] = useState<{ need: PermKind[]; again: boolean; type: "in" | "out" } | null>(null);

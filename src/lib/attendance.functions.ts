@@ -530,6 +530,13 @@ export const getWorkspace = createServerFn({ method: "POST" })
       order by is_active desc, name asc
     `;
     const todayKey = vnDateKey();
+    // Đơn sửa giờ VÀO của hôm nay đang chờ duyệt: màn Chấm công coi như đã có lượt vào, để nhân viên bấm Ra ca.
+    const pendingInP = sql<{ id: number }>`
+      select id from correction_requests
+      where user_id = ${profile.userId} and attendance_date = ${todayKey}::date
+        and punch_type = 'in' and status = 'pending'
+      limit 1
+    `;
     const dayStart = `${todayKey}T00:00:00+07:00`;
     const dayEndDate = new Date(new Date(dayStart).getTime() + 24 * 60 * 60 * 1000);
     const dayEnd = dayEndDate.toISOString();
@@ -776,7 +783,7 @@ export const getWorkspace = createServerFn({ method: "POST" })
     })();
     // Lỗi khi dò ngày thiếu công không được làm hỏng cả màn hình: nhắc nhở chỉ là phần thêm.
     const missedDaysP = computeMissedDays(profile).catch((): MissedDay[] => []);
-    const [locationRows, todayRows, pending, teamToday, offsiteToday, gpsFlagsToday, review, missedDays] = await Promise.all([locationRowsP, todayRowsP, pendingP, teamTodayP, offsiteTodayP, gpsFlagsTodayP, reviewP, missedDaysP]);
+    const [locationRows, todayRows, pending, teamToday, offsiteToday, gpsFlagsToday, review, missedDays, pendingIn] = await Promise.all([locationRowsP, todayRowsP, pendingP, teamTodayP, offsiteTodayP, gpsFlagsTodayP, reviewP, missedDaysP, pendingInP]);
     const locations = locationRows.map(mapLocation);
     const { lateToday, overtimePending } = review;
     return {
@@ -785,6 +792,7 @@ export const getWorkspace = createServerFn({ method: "POST" })
       settings,
       locations: profile.role === "admin" ? locations : locations.filter((l) => l.isActive),
       today: todayRows.map(mapPunch),
+      pendingInToday: pendingIn.length > 0,
       teamToday,
       pendingCount: Number(pending[0]?.n ?? 0),
       offsiteToday,
@@ -1042,7 +1050,7 @@ export const punch = createServerFn({ method: "POST" })
     const punchedAt = new Date().toISOString();
     // Các truy vấn không phụ thuộc nhau chạy cùng lúc (trước đây chạy nối đuôi, mỗi cái chờ cái trước).
     const gradeFix = data.accuracy != null && Number(data.accuracy) <= GPS_GRADE_M;
-    const [prev, dayRows, locs, isHoliday, sameRows, otWindows] = await Promise.all([
+    const [prev, dayRows, locs, isHoliday, sameRows, otWindows, pendingInRows] = await Promise.all([
       // Lượt chấm gần nhất có toạ độ: dùng cho chặn bấm lặp (60 giây) và phát hiện "nhảy vị trí" bất thường.
       sql<{ punched_at: unknown; lat: number; lng: number }>`
         select punched_at, lat, lng from attendances
@@ -1075,10 +1083,18 @@ export const punch = createServerFn({ method: "POST" })
         : Promise.resolve([] as { user_id: string }[]),
       // Đơn tăng ca buổi tối đã gửi trong ngày: lượt ra không tính lại phần đã nằm trong đơn.
       data.type === "out" ? otRequestWindows(sql, profile.userId, vnDateKey(punchedAt)) : Promise.resolve([] as { start: string; end: string }[]),
+      // Đơn sửa giờ vào hôm nay đang chờ duyệt (quên chấm vào, đã gửi đơn): được tính như đã có lượt vào để chấm ra.
+      sql<{ id: number }>`
+        select id from correction_requests
+        where user_id = ${profile.userId} and attendance_date = ${vnDateKey(punchedAt)}::date
+          and punch_type = 'in' and status = 'pending'
+        limit 1
+      `,
     ]);
     const countedToday = dayRows.filter((row) => row.status === "valid" || row.status === "corrected");
     const insToday = countedToday.filter((row) => row.type === "in").length;
     const outsToday = countedToday.filter((row) => row.type === "out").length;
+    const pendingIn = insToday === 0 && pendingInRows.length > 0;
     if (prev[0]) {
       const delta = Date.now() - new Date(stamp(prev[0].punched_at)).getTime();
       if (delta >= 0 && delta < 60_000) {
@@ -1090,10 +1106,13 @@ export const punch = createServerFn({ method: "POST" })
     if (data.type === "out" && outsToday > 0) {
       throw new Error(`Hôm nay bạn đã ra ca rồi. ${ONE_PAIR_HINT}`);
     }
+    if (data.type === "in" && pendingIn) {
+      throw new Error("Bạn đã gửi đơn sửa giờ vào hôm nay (đang chờ duyệt). Không cần chấm vào nữa, hết ca bấm Ra ca là được.");
+    }
     if (data.type === "in" && lastType === "in") {
       throw new Error("Bạn đang trong ca. Hãy ra ca trước khi vào ca tiếp.");
     }
-    if (data.type === "out" && lastType !== "in") {
+    if (data.type === "out" && lastType !== "in" && !pendingIn) {
       throw new Error("Chưa có lần vào ca hôm nay. Hãy vào ca trước.");
     }
     if (data.type === "in" && insToday > 0) {
@@ -1216,7 +1235,7 @@ export const punch = createServerFn({ method: "POST" })
           and punched_at >= ${todayBounds.start}::timestamptz
           and punched_at < ${todayBounds.end}::timestamptz
       )
-      and (${data.type}::text = 'in' or exists (
+      and (${data.type}::text = 'in' or ${pendingIn}::boolean or exists (
         select 1 from attendances
         where user_id = ${profile.userId}
           and type = 'in'
@@ -1614,6 +1633,28 @@ async function decideCorrection(
           update attendances
           set overtime_minutes = ${ot.minutes}, overtime_status = ${ot.counted ? "pending" : "none"}
           where id = ${out.id} and overtime_status in ('none', 'pending')
+        `;
+      }
+    }
+    // Chủ nhật / ngày lễ: nhân viên đã chấm ra khi đơn giờ vào còn chờ duyệt (lúc đó chưa có dòng vào nên tăng ca = 0).
+    // Duyệt đơn giờ vào xong, tính lại tăng ca của lượt ra từ cả ngày (chỉ khi chưa được duyệt hay từ chối).
+    if (sunday && row.punch_type === "in") {
+      const dayRows = await sql<{ id: number; type: "in" | "out"; punched_at: unknown; overtime_status: string }>`
+        select id, type, punched_at, overtime_status from attendances
+        where user_id = ${row.user_id}
+          and punched_at >= ${bounds.start}::timestamptz and punched_at < ${bounds.end}::timestamptz
+          and status in ('valid', 'corrected')
+        order by punched_at asc
+      `;
+      const lastOut = [...dayRows].reverse().find((r) => r.type === "out");
+      if (lastOut && (lastOut.overtime_status === "none" || lastOut.overtime_status === "pending")) {
+        const minutes = Math.round(
+          sumWorked(dayRows.map((r) => ({ type: r.type, at: stamp(r.punched_at) })), { schedule: scheduleOf(settings), clip: false }),
+        );
+        await sql`
+          update attendances
+          set overtime_minutes = ${minutes}, overtime_status = ${minutes > 0 ? "pending" : "none"}
+          where id = ${lastOut.id} and overtime_status in ('none', 'pending')
         `;
       }
     }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MapPin, Clock3, TriangleAlert } from "lucide-react";
 import type { PunchResult, Settings } from "@/lib/attendance-types";
-import { VN, formatMeters, isEarlyOut, minutesToHm, vnWeekday } from "@/lib/vn-time";
+import { VN, formatMeters, isEarlyOut, minutesToHm } from "@/lib/vn-time";
 
 export type PunchCelebration = {
   type: "in" | "out";
@@ -22,9 +22,6 @@ const MESSAGES_IN_ON_TIME = [
 const MESSAGES_IN_LATE = [
   "Không sao, quan trọng là bạn đã có mặt. Hôm nay mình bứt phá bù lại nhé!",
   "Có mặt là tốt rồi. Hít một hơi thật sâu và bắt đầu thôi!",
-];
-const MESSAGES_IN_SUNDAY = [
-  "Chủ nhật vẫn đi làm, cảm ơn sự chăm chỉ của bạn! Ca này được tính tăng ca.",
 ];
 const MESSAGES_OUT = [
   "Một ngày làm việc tuyệt vời! Về nhà nghỉ ngơi và nạp lại năng lượng nhé.",
@@ -157,26 +154,22 @@ export function PunchSuccessDialog({
   // Nội dung chọn một lần khi mở, không đổi mỗi giây khi đồng hồ chạy
   const info = useMemo(() => {
     if (!result.ok) return null;
-    const sunday = vnWeekday(result.punchedAt) === 0;
-    const late = type === "in" && !sunday && result.lateMinutes >= settings.lateMinutes;
-    const earlyOut = type === "out" && !sunday && isEarlyOut(result.punchedAt, settings.workEnd);
+    const late = type === "in" && result.lateMinutes >= settings.lateMinutes;
+    const earlyOut = type === "out" && isEarlyOut(result.punchedAt, settings.workEnd);
     let message: string;
     if (type === "out") message = pick(MESSAGES_OUT);
-    else if (sunday) message = pick(MESSAGES_IN_SUNDAY);
     else if (late) message = pick(MESSAGES_IN_LATE);
     else message = pick(MESSAGES_IN_ON_TIME);
 
     let status: { text: string; tone: Tone };
     if (type === "in") {
-      status = sunday
-        ? { text: "Ca Chủ nhật · tính tăng ca", tone: "warn" }
-        : late
-          ? { text: `Muộn ${result.lateMinutes} phút`, tone: "late" }
-          : { text: "Đúng giờ", tone: "ok" };
+      status = late
+        ? { text: `Muộn ${result.lateMinutes} phút`, tone: "late" }
+        : { text: "Đúng giờ", tone: "ok" };
     } else {
       status = earlyOut ? { text: "Ra sớm", tone: "warn" } : { text: "Hoàn thành ca", tone: "ok" };
     }
-    return { message, status, late, sunday };
+    return { message, status, late };
   }, [result, type, settings.lateMinutes, settings.workEnd]);
 
   const confetti = useMemo(

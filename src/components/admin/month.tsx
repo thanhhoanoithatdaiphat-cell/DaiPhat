@@ -220,7 +220,7 @@ export function MonthView({ ctx }: { ctx: AdminCtx }) {
               ? `${dayTitle(day)} · ${dayItems.length} nhân viên · ${dayItems.filter((i) => i.cell.firstIn).length} đã chấm vào · ${dayItems.filter((i) => i.state === "late").length} đi muộn · ${dayItems.filter((i) => i.state === "partial").length} thiếu giờ · ${dayItems.filter((i) => i.state === "absent").length} vắng`
               : "Đang tải…"
             : grid
-            ? `${rows.length} nhân viên · tổng ${fmtCong(totalCong)} công quy đổi · công chuẩn ${data.settings.standardDays} (trừ Chủ nhật) · Chủ nhật ×${data.settings.sundayRate} · lễ ×${data.settings.holidayRate}`
+            ? `${rows.length} nhân viên · tổng ${fmtCong(totalCong)} công quy đổi · công chuẩn ${data.settings.standardDays} · lễ ×${data.settings.holidayRate}`
             : "Đang tải…"
         }
         actions={
@@ -519,7 +519,7 @@ function PersonDetail({
             Công thường {fmtCong(sum.cong)}
             {sum.sundayCong ? ` · Chủ nhật ${fmtCong(sum.sundayCong)} ×${rates.sunday}` : ""}
             {sum.holidayCong ? ` · lễ ${fmtCong(sum.holidayCong)} ×${rates.holiday}` : ""}
-            {sum.premiumPending ? ` · ${sum.premiumPending} ngày Chủ nhật/lễ chờ duyệt tăng ca, chưa tính` : ""}
+            {sum.premiumPending ? ` · ${sum.premiumPending} ngày lễ chờ duyệt tăng ca, chưa tính` : ""}
           </p>
         ) : null}
         <Section title={`Ngày đi muộn (${lateDays.length})`}>
@@ -634,7 +634,7 @@ function Legend({ full, half }: { full: number; half: number }) {
         <span className="h-0.5 w-4 bg-ink" /> Có tăng ca đã duyệt
       </li>
       <li>V vắng · ! thiếu giờ ra · P phép · Ố ốm · T thai sản · L lễ (nghỉ lễ không tính công)</li>
-      <li>Làm Chủ nhật/lễ chỉ tính công khi tăng ca được duyệt, rồi nhân hệ số</li>
+      <li>Làm ngày lễ chỉ tính công khi tăng ca được duyệt, rồi nhân hệ số. Chủ nhật tính như ngày thường</li>
       <li>
         1 công từ {minutesToHm(full)} làm · 0.5 công từ {minutesToHm(half)}
       </li>

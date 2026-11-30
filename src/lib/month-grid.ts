@@ -157,7 +157,7 @@ export type DayCell = {
   extraOvertimeMinutes: number;
   offsite: boolean;
   corrected: boolean;
-  /** Loại ngày: thường, Chủ nhật hay ngày lễ (lễ ưu tiên hơn Chủ nhật). */
+  /** Loại ngày: thường (gồm cả Chủ nhật đi làm) hoặc ngày lễ. */
   dayType: DayType;
 };
 
@@ -195,7 +195,8 @@ export function buildCell(input: {
   const { dateKey, punches, todayKey, startedOn, lateThreshold, hm } = input;
   const full = input.fullDayMinutes ?? DEFAULT_FULL_DAY_MINUTES;
   const half = input.halfDayMinutes ?? DEFAULT_HALF_DAY_MINUTES;
-  const dayType: DayType = input.isHoliday ? "holiday" : weekdayOf(dateKey) === 0 ? "sunday" : "normal";
+  // Chủ nhật đi làm tính như ngày thường (cùng cách tính công, đi muộn, tăng ca); chỉ ngày lễ là loại riêng.
+  const dayType: DayType = input.isHoliday ? "holiday" : "normal";
   const base = {
     dayType,
     workedMinutes: 0,

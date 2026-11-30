@@ -486,9 +486,10 @@ async function computeMissedDays(profile: ProfileRow): Promise<MissedDay[]> {
   }
   const out: MissedDay[] = [];
   for (let day = first; day < today; day = nextDateKey(day)) {
-    if (vnWeekday(`${day}T00:00:00+07:00`) === 0) continue;
     if (holidays.has(day) || leaves.has(day) || locked.has(day.slice(0, 7))) continue;
     const got = byDay.get(day) ?? { inAt: null, outAt: null };
+    // Chủ nhật không bắt buộc đi làm: không chấm gì thì không phải ngày thiếu công; đã chấm một nửa thì vẫn nhắc như ngày thường.
+    if (vnWeekday(`${day}T00:00:00+07:00`) === 0 && !got.inAt && !got.outAt) continue;
     if (got.inAt && got.outAt) continue;
     const missing: MissedDay["missing"] = !got.inAt && !got.outAt ? "both" : !got.inAt ? "in" : "out";
     const need = missing === "both" ? ["in", "out"] : [missing];
@@ -1070,7 +1071,8 @@ export const punch = createServerFn({ method: "POST" })
         select name, lat, lng, radius_meters from locations
         where company_id = ${profile.companyId} and is_active = true
       `,
-      vnWeekday(punchedAt) === 0 ? Promise.resolve(true) : isHolidayDay(profile.companyId, vnDateKey(punchedAt)),
+      // Chỉ ngày lễ được tính cả buổi là tăng ca. Chủ nhật tính như ngày thường.
+      isHolidayDay(profile.companyId, vnDateKey(punchedAt)),
       // Toạ độ trùng khít (đến từng số lẻ) với lượt GPS sai số nhỏ khác trong 30 ngày qua, của chính người này hoặc người khác.
       gradeFix
         ? sql<{ user_id: string }>`
@@ -1166,7 +1168,7 @@ export const punch = createServerFn({ method: "POST" })
       };
     }
     const clock = vnMinutes(punchedAt);
-    // Chủ nhật hoặc ngày lễ: cả buổi làm tính tăng ca (chờ duyệt), không tính đi muộn
+    // Ngày lễ: cả buổi làm tính tăng ca (chờ duyệt), không tính đi muộn. Chủ nhật tính như ngày thường.
     const sunday = isHoliday;
     let lateMinutes = 0;
     let overtimeMinutes = 0;
@@ -1520,7 +1522,8 @@ async function decideCorrection(
     let overtimeMinutes = 0;
     let overtimeStatus: OvertimeStatus = "none";
     const clock = hmToMinutes(row.requested_time);
-    const sunday = vnWeekday(day + "T00:00:00+07:00") === 0 || (await isHolidayDay(profile.companyId, day));
+    // Chỉ ngày lễ tính riêng (biến giữ tên cũ); Chủ nhật tính như ngày thường.
+    const sunday = await isHolidayDay(profile.companyId, day);
     const bounds = dayRange(day);
     // Lần vào sớm nhất đang có trong ngày (giờ Việt Nam), dùng cho cả tính muộn và tính vào sớm.
     const earliestIn = async (excludeId = 0) => {
@@ -1636,7 +1639,7 @@ async function decideCorrection(
         `;
       }
     }
-    // Chủ nhật / ngày lễ: nhân viên đã chấm ra khi đơn giờ vào còn chờ duyệt (lúc đó chưa có dòng vào nên tăng ca = 0).
+    // Ngày lễ: nhân viên đã chấm ra khi đơn giờ vào còn chờ duyệt (lúc đó chưa có dòng vào nên tăng ca = 0).
     // Duyệt đơn giờ vào xong, tính lại tăng ca của lượt ra từ cả ngày (chỉ khi chưa được duyệt hay từ chối).
     if (sunday && row.punch_type === "in") {
       const dayRows = await sql<{ id: number; type: "in" | "out"; punched_at: unknown; overtime_status: string }>`
@@ -1918,7 +1921,7 @@ export const exportTimesheet = createServerFn({ method: "POST" })
       const firstIn = bucket.punches.find((punch) => punch.type === "in");
       const lastOut = [...bucket.punches].reverse().find((punch) => punch.type === "out");
       const isHoliday = holidaySet.has(bucket.day);
-      const isSunday = !isHoliday && vnWeekday(bucket.day) === 0;
+      const isSunday = false; // Chủ nhật tính như ngày thường
       // Giờ làm: trừ nghỉ trưa; ngày thường chỉ tính trong khung giờ ca (ra muộn là tăng ca, tính riêng)
       const workedDay = sumWorked(bucket.punches, { schedule: scheduleOf(settings), clip: !isHoliday && !isSunday });
       const hours = workedDay > 0 ? minutesToHm(workedDay) : "";
@@ -1929,7 +1932,7 @@ export const exportTimesheet = createServerFn({ method: "POST" })
       const countedTotal = (overtimeStatus === "approved" ? overtimeMinutes : 0) + extraOt;
       const counted = countedTotal > 0 ? minutesToHm(countedTotal) : "";
       const early =
-        lastOut && vnWeekday(bucket.day) !== 0 && isEarlyOut(lastOut.at, settings.workEnd) ? "Có" : "Không";
+        lastOut && isEarlyOut(lastOut.at, settings.workEnd) ? "Có" : "Không";
       const offsite = bucket.punches.some((punch) => punch.offsite) ? "Có" : "Không";
       const missingOut = firstIn && !lastOut ? "Có" : "Không";
       const openToday = bucket.day === vnDateKey() && firstIn && !lastOut;
@@ -2927,8 +2930,8 @@ export const createOvertimeRequest = createServerFn({ method: "POST" })
     if (data.workDate > latest) throw new Error("Chỉ xin trước tối đa 7 ngày");
     void today;
     await assertMonthOpen(profile.companyId, data.workDate);
-    if (vnWeekday(data.workDate) === 0 || (await isHolidayDay(profile.companyId, data.workDate))) {
-      throw new Error("Chủ nhật và ngày lễ: cứ chấm vào/ra như bình thường, hệ thống tự tính tăng ca. Không cần gửi đơn.");
+    if (await isHolidayDay(profile.companyId, data.workDate)) {
+      throw new Error("Ngày lễ: cứ chấm vào/ra như bình thường, hệ thống tự tính tăng ca. Không cần gửi đơn.");
     }
     if (hmToMinutes(data.endTime) <= hmToMinutes(data.startTime)) throw new Error("Giờ kết thúc phải sau giờ bắt đầu");
     // Nếu hôm đó đã chấm ra sau giờ ra ca, khoảng từ giờ ra ca đến lúc chấm ra đã được tính ở lượt ra nên không tính lại.

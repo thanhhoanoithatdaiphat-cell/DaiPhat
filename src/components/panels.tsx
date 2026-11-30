@@ -75,7 +75,6 @@ import {
   vnMinutes,
   vnMonthKey,
   vnTime,
-  vnWeekday,
   VN,
 } from "@/lib/vn-time";
 
@@ -120,10 +119,8 @@ function useClock() {
 function punchLabel(row: PunchRow, settings: Settings): string {
   if (row.status === "corrected") return row.type === "in" ? "Vào — đã sửa" : "Ra — đã sửa";
   if (row.type === "in") {
-    if (vnWeekday(row.punchedAt) === 0) return "Vào ca";
     return isLate(row.lateMinutes, settings.lateMinutes) ? `Muộn ${row.lateMinutes} phút` : "Đúng giờ";
   }
-  if (vnWeekday(row.punchedAt) === 0) return "Ra ca";
   return isEarlyOut(row.punchedAt, settings.workEnd) ? "Ra sớm" : "Ra ca";
 }
 
@@ -136,7 +133,7 @@ function Badge({ tone, children }: { tone: "ok" | "late" | "muted"; children: st
 function toneFor(row: PunchRow, settings: Settings): "ok" | "late" | "muted" {
   if (row.status === "corrected") return "muted";
   if (row.type === "in" && isLate(row.lateMinutes, settings.lateMinutes)) return "late";
-  if (row.type === "out" && vnWeekday(row.punchedAt) !== 0 && isEarlyOut(row.punchedAt, settings.workEnd)) return "late";
+  if (row.type === "out" && isEarlyOut(row.punchedAt, settings.workEnd)) return "late";
   return "ok";
 }
 
@@ -186,7 +183,7 @@ function liveWorkedMinutes(rows: PunchRow[], nowMs: number, settings: Settings):
   const last = rows[rows.length - 1];
   // Đang trong ca: tính tạm đến giờ hiện tại
   if (last?.type === "in") points.push({ type: "out", at: new Date(nowMs).toISOString() });
-  return workedMinutes(points, { schedule: scheduleOf(settings), clip: vnWeekday() !== 0 });
+  return workedMinutes(points, { schedule: scheduleOf(settings), clip: true });
 }
 
 function dateLine(): string {
@@ -1247,7 +1244,7 @@ export function HistoryPanel({ settings }: { settings: Settings }) {
         <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-card">
           <div className="h-full rounded-full bg-gold-deep" style={{ width: `${summary ? Math.min(100, (summary.cong / Math.max(1, summary.standardDays)) * 100) : 0}%` }} />
         </div>
-        <p className="mt-1.5 text-[0.7rem]">Chủ nhật và lễ chỉ tính khi tăng ca được duyệt, nhân hệ số của công ty.</p>
+        <p className="mt-1.5 text-[0.7rem]">Ngày lễ chỉ tính khi tăng ca được duyệt, nhân hệ số của công ty. Chủ nhật tính như ngày thường.</p>
       </div>
       <div className="grid grid-cols-2 gap-2">
         <Stat label="Ngày có mặt" value={String(stats.days)} />
@@ -1321,7 +1318,7 @@ function summarizeMonth(grouped: Map<string, PunchRow[]>, settings: Settings) {
     days += 1;
     const wasLate = isLate(firstIn.lateMinutes, settings.lateMinutes);
     if (wasLate) late += 1;
-    if (lastOut && vnWeekday(lastOut.punchedAt) !== 0 && isEarlyOut(lastOut.punchedAt, settings.workEnd)) early += 1;
+    if (lastOut && isEarlyOut(lastOut.punchedAt, settings.workEnd)) early += 1;
     const stillOpen = !lastOut || sorted[sorted.length - 1]?.type === "in";
     if (stillOpen && day < today) missingOut += 1;
     const mark: DayMark = firstIn.offsite
@@ -2867,21 +2864,17 @@ export function SettingsForm({ data, onChanged }: { data: WorkspaceData; onChang
         </label>
       </div>
       <p className="text-xs text-muted">Giờ làm là tổng các đoạn vào–ra trong ngày. Dưới mức nửa công thì tính 0.</p>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <label className="space-y-1 text-sm">
           Công chuẩn / tháng
           <input className={fieldClass} type="number" min={20} max={31} value={settings.standardDays} onChange={(e) => setSettings({ ...settings, standardDays: Number(e.target.value) })} />
-        </label>
-        <label className="space-y-1 text-sm">
-          Hệ số Chủ nhật
-          <input className={fieldClass} type="number" min={1} max={5} step={0.1} value={settings.sundayRate} onChange={(e) => setSettings({ ...settings, sundayRate: Number(e.target.value) })} />
         </label>
         <label className="space-y-1 text-sm">
           Hệ số ngày lễ
           <input className={fieldClass} type="number" min={1} max={5} step={0.1} value={settings.holidayRate} onChange={(e) => setSettings({ ...settings, holidayRate: Number(e.target.value) })} />
         </label>
       </div>
-      <p className="text-xs text-muted">Công chuẩn tính theo tháng trừ Chủ nhật (mặc định 26). Làm Chủ nhật hoặc lễ phải được duyệt tăng ca, rồi nhân hệ số. Nghỉ lễ không tính công.</p>
+      <p className="text-xs text-muted">Công chuẩn / tháng do công ty tự đặt (mặc định 26). Làm Chủ nhật tính công như ngày thường (không bắt buộc đi làm, nghỉ không bị tính vắng). Làm ngày lễ phải được duyệt tăng ca, rồi nhân hệ số. Nghỉ lễ không tính công.</p>
       <label className="flex items-center gap-3 text-sm">
         <input type="checkbox" checked={settings.rankingsEnabled} onChange={(e) => setSettings({ ...settings, rankingsEnabled: e.target.checked })} />
         Bật bảng xếp hạng tháng

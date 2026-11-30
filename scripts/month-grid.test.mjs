@@ -82,16 +82,16 @@ test("công: ngưỡng tùy chỉnh và tổng hợp theo tháng", () => {
   assert.equal(s.leave, 1);
 });
 
-test("Chủ nhật và lễ chỉ tính khi tăng ca đã duyệt, nhân hệ số", () => {
-  const sun = (status) =>
-    cell("2026-10-11", [p("in", "2026-10-11T01:00:00Z"), p("out", "2026-10-11T09:00:00Z", { overtimeMinutes: 480, overtimeStatus: status })], { todayKey: "2026-10-30" });
-  assert.equal(sun("approved").dayType, "sunday");
-  const ok = summarize([sun("approved")], { sunday: 1.5, holiday: 2 });
-  assert.equal(ok.sundayCong, 1);
-  assert.equal(ok.congQuyDoi, 1.5);
-  const pend = summarize([sun("pending")], { sunday: 1.5, holiday: 2 });
-  assert.equal(pend.congQuyDoi, 0);
-  assert.equal(pend.premiumPending, 1);
+test("Chủ nhật tính như ngày thường; lễ chỉ tính khi tăng ca đã duyệt, nhân hệ số", () => {
+  const sun = cell("2026-10-11", [p("in", "2026-10-11T01:00:00Z"), p("out", "2026-10-11T09:00:00Z")], { todayKey: "2026-10-30" });
+  assert.equal(sun.dayType, "normal");
+  assert.equal(sun.cong, 1);
+  const s = summarize([sun], { sunday: 1.5, holiday: 2 });
+  assert.equal(s.cong, 1);
+  assert.equal(s.congQuyDoi, 1); // không nhân hệ số, không cần duyệt tăng ca
+  assert.equal(s.premiumPending, 0);
+  // Chủ nhật không đi làm vẫn là ô nghỉ, không bị tính vắng.
+  assert.equal(cell("2026-10-11", [], { todayKey: "2026-10-30" }).kind, "off");
   const hol = cell("2026-10-14", [p("in", "2026-10-14T01:00:00Z"), p("out", "2026-10-14T09:00:00Z", { overtimeMinutes: 480, overtimeStatus: "approved" })], { isHoliday: true, todayKey: "2026-10-30" });
   assert.equal(summarize([hol], { sunday: 1.5, holiday: 2 }).congQuyDoi, 2);
 });

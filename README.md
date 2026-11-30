@@ -53,10 +53,10 @@ Dành cho tài khoản **Quản trị** và **Người duyệt** (vai trò đặ
 - **Nhân viên** (chỉ quản trị): bảng nhân viên có tìm kiếm, lọc phòng ban / đang làm / đã nghỉ, cảnh báo người thiếu mã NV hoặc phòng ban; bấm một dòng để sửa hồ sơ, đổi vai trò, cho nghỉ việc; chứa mã mời công ty.
 - **Cài đặt** (chỉ quản trị): ca làm, ngưỡng tính công, địa điểm, **ngày lễ** (hiện chữ L trong bảng công, không tính vắng).
 - Công mỗi ngày tự tính theo tổng giờ làm (cộng từng đoạn vào–ra): từ ngưỡng "đủ công" (mặc định 7 giờ) là 1, từ ngưỡng "nửa công" (mặc định 4 giờ) là 0.5, thấp hơn là 0; thiếu giờ ra ở ngày đã qua là 0 cho tới khi có đơn sửa công. Ngưỡng chỉnh trong Cài đặt. Bảng công có nút đổi giữa xem "Công" và "Giờ vào", và hiện cảnh báo số ngày thiếu giờ / đơn chưa duyệt trước khi chốt công. File CSV có thêm cột Công.
-Quy ước ô công: Chủ nhật là ngày nghỉ; ngày quá khứ không chấm là "Vắng"; ngày trước `started_on` của nhân viên không tính vắng.
+Quy ước ô công: Chủ nhật không bắt buộc đi làm (không chấm thì ô trống, không tính vắng; đi làm thì tính công, đi muộn, tăng ca như ngày thường); ngày quá khứ không chấm là "Vắng"; ngày trước `started_on` của nhân viên không tính vắng.
 
 ## Đơn nghỉ phép
-Nhân viên gửi đơn trong tab Đơn (mỗi đơn một ngày: phép, ốm, thai sản, khác; không gửi trùng ngày). Quản trị và người duyệt xử lý ở `/admin` → Cần duyệt, hoặc ngay trên điện thoại. Không tự duyệt đơn của mình (trừ khi công ty chỉ có một người duyệt). Tháng đã chốt công thì không gửi/duyệt thêm.
+Nhân viên gửi đơn trong tab Đơn (mỗi đơn một ngày: phép, ốm, thai sản, khác; không gửi trùng ngày). Quản trị và người duyệt xử lý ở `/admin` → Cần duyệt, hoặc ngay trên điện thoại. Không tự duyệt đơn của mình (trừ khi công ty chỉ có một người duyệt). Đơn đã duyệt mà nhận ra nhầm thì quản trị/người duyệt bấm **Thu hồi** ở tab "Đã xử lý" (bắt buộc ghi lý do): đơn chuyển thành "Từ chối", giờ chấm công/ngày nghỉ/tăng ca do đơn tạo ra được hoàn lại. Tháng đã chốt công thì cần mở khóa trước. Tháng đã chốt công thì không gửi/duyệt thêm.
 
 ## Làm APK
 `public/.well-known/assetlinks.json` đã khai báo gói `vn.daiphat.vaoca`. Dùng PWABuilder hoặc Bubblewrap (Trusted Web Activity)

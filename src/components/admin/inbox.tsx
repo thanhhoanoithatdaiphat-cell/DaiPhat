@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Search, X } from "lucide-react";
 import { errorText } from "@/components/ui";
-import { reviewCorrection, reviewLeave, reviewOvertime, reviewOvertimeRequest } from "@/lib/attendance.functions";
+import { reviewCorrection, reviewLeave, reviewOvertime, reviewOvertimeRequest, revokeApproval } from "@/lib/attendance.functions";
 import { correctionTimeText, overtimeSessionLabel, type CorrectionRow, type LeaveRow, type OvertimeRequestRow, type PunchRow, type Settings } from "@/lib/attendance-types";
 import { formatMeters, minutesToHm, vnDateKey, vnTime } from "@/lib/vn-time";
 import type { AdminCtx } from "./app";
@@ -17,6 +17,10 @@ type Tab = "all" | "correction" | "leave" | "overtime" | "done";
 
 type Decided = {
   key: string;
+  /** Loại và mã đơn, dùng để thu hồi đơn đã duyệt. */
+  kind: "correction" | "leave" | "otreq";
+  id: number;
+  userId: string;
   name: string;
   text: string;
   status: "approved" | "rejected";
@@ -40,6 +44,9 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
+  // Thu hồi đơn đã duyệt (nhận ra nhầm): mở ô lý do ở đúng dòng, bấm xác nhận mới thu hồi.
+  const [revokingKey, setRevokingKey] = useState<string | null>(null);
+  const [revokeNote, setRevokeNote] = useState("");
   const noteRef = useRef<HTMLInputElement>(null);
 
   const pending = useMemo<Item[]>(() => {
@@ -71,6 +78,9 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
       .filter((c) => c.status !== "pending")
       .map((c) => ({
         key: `c${c.id}`,
+        kind: "correction",
+        id: c.id,
+        userId: c.userId,
         name: c.fullName,
         text: `${KIND_LABEL[c.kind] ?? c.kind} · ${shortDate(c.attendanceDate)} · ${correctionTimeText(c).toLowerCase()}`,
         status: c.status as "approved" | "rejected",
@@ -82,6 +92,9 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
       .filter((l) => l.status !== "pending")
       .map((l) => ({
         key: `l${l.id}`,
+        kind: "leave",
+        id: l.id,
+        userId: l.userId,
         name: l.fullName,
         text: `${LEAVE_LABEL[l.kind] ?? l.kind} · ${shortDate(l.leaveDate)}`,
         status: l.status as "approved" | "rejected",
@@ -93,6 +106,9 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
       .filter((o) => o.status !== "pending")
       .map((o) => ({
         key: `r${o.id}`,
+        kind: "otreq",
+        id: o.id,
+        userId: o.userId,
         name: o.fullName,
         text: `Đơn tăng ca · ${shortDate(o.workDate)} · ${o.startTime}–${o.endTime} (${minutesToHm(o.minutes)})`,
         status: o.status as "approved" | "rejected",
@@ -141,6 +157,26 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
     setRejecting(false);
     setNote("");
     await reload();
+    setBusy(false);
+  }
+
+  async function revoke(d: Decided) {
+    const reason = revokeNote.trim();
+    if (reason.length < 3) {
+      setMessage("Cần ghi lý do thu hồi (ít nhất 3 ký tự).");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    try {
+      await revokeApproval({ data: { kind: d.kind, id: d.id, reason } });
+      setMessage(`Đã thu hồi đơn của ${d.name}: đơn chuyển thành "Từ chối", công đã được hoàn lại.`);
+      setRevokingKey(null);
+      setRevokeNote("");
+      await reload();
+    } catch (error) {
+      setMessage(`${d.name}: ${errorText(error)}`);
+    }
     setBusy(false);
   }
 
@@ -246,8 +282,48 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
                       {c.by ?? "—"}
                       {c.at ? ` · ${ago(c.at)}` : ""}
                     </span>
+                    {c.status === "approved" && revokingKey !== c.key ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        className="rounded-md border border-edge px-2.5 py-1 text-xs font-semibold text-clay hover:bg-paper disabled:opacity-50"
+                        onClick={() => {
+                          setRevokingKey(c.key);
+                          setRevokeNote("");
+                          setMessage("");
+                        }}
+                      >
+                        Thu hồi
+                      </button>
+                    ) : null}
                   </span>
                   {c.note ? <p className="w-full text-sm text-muted">Ghi chú: {c.note}</p> : null}
+                  {revokingKey === c.key ? (
+                    <form
+                      className="flex w-full flex-wrap items-center gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void revoke(c);
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={revokeNote}
+                        onChange={(e) => setRevokeNote(e.target.value)}
+                        maxLength={250}
+                        placeholder="Lý do thu hồi (ví dụ: duyệt nhầm giờ)"
+                        aria-label="Lý do thu hồi"
+                        className="h-9 min-w-56 flex-1 rounded-md border border-edge bg-card px-3 text-sm outline-none focus-visible:ring-4 focus-visible:ring-ice"
+                      />
+                      <button type="submit" disabled={busy} className="h-9 rounded-md bg-clay px-3 text-sm font-semibold text-white disabled:opacity-50">
+                        Xác nhận thu hồi
+                      </button>
+                      <button type="button" disabled={busy} className="h-9 rounded-md border border-edge px-3 text-sm" onClick={() => setRevokingKey(null)}>
+                        Hủy
+                      </button>
+                      <p className="w-full text-xs text-muted">Đơn sẽ chuyển thành "Từ chối" và mọi tác động lên bảng công được hoàn lại. Tháng đã chốt công thì cần mở khóa trước.</p>
+                    </form>
+                  ) : null}
                 </li>
               ))}
             </ul>

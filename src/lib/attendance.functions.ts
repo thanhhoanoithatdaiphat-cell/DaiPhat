@@ -1483,6 +1483,24 @@ export const createCorrection = createServerFn({ method: "POST" })
 
 type ProfileCtx = Awaited<ReturnType<typeof requireProfile>>;
 
+/** Cách một đơn sửa công đã duyệt tác động lên bảng chấm công, để thu hồi đúng (xem migrations/0022). */
+type CorrectionUndo =
+  | { mode: "insert"; attendanceId: number }
+  | {
+      mode: "replace";
+      attendanceId: number;
+      prev: {
+        punchedAt: string;
+        status: "valid" | "corrected";
+        nearestName: string | null;
+        locationSource: string | null;
+        note: string | null;
+        lateMinutes: number;
+        overtimeMinutes: number;
+        overtimeStatus: string;
+      };
+    };
+
 /** Duyệt hoặc từ chối một đơn sửa công. Dùng chung cho người duyệt và cho quản trị tự sửa công (khi công ty bật). */
 async function decideCorrection(
   profile: ProfileCtx,
@@ -1514,6 +1532,7 @@ async function decideCorrection(
       if (!only) throw new Error("Không tự duyệt đơn của mình");
     }
   }
+  let undo: CorrectionUndo | null = null;
   if (decision === "approved") {
     const day = dateOnly(row.attendance_date);
     await assertMonthOpen(profile.companyId, day);
@@ -1583,6 +1602,30 @@ async function decideCorrection(
     }
     if (replacedId) {
       const wasAt = vnMinutes(stamp(replaced[0].punched_at));
+      // Lưu giá trị cũ của dòng để thu hồi đơn (nếu quản trị nhận ra nhầm) trả lại đúng như trước.
+      const before = await sql<{
+        punched_at: unknown; status: "valid" | "corrected"; nearest_name: string | null; location_source: string | null;
+        note: string | null; late_minutes: number; overtime_minutes: number; overtime_status: string;
+      }>`
+        select punched_at, status, nearest_name, location_source, note, late_minutes, overtime_minutes, overtime_status
+        from attendances where id = ${replacedId}
+      `;
+      if (before[0]) {
+        undo = {
+          mode: "replace",
+          attendanceId: replacedId,
+          prev: {
+            punchedAt: stamp(before[0].punched_at),
+            status: before[0].status,
+            nearestName: before[0].nearest_name,
+            locationSource: before[0].location_source,
+            note: before[0].note,
+            lateMinutes: Number(before[0].late_minutes),
+            overtimeMinutes: Number(before[0].overtime_minutes),
+            overtimeStatus: before[0].overtime_status,
+          },
+        };
+      }
       await sql`
         update attendances
         set punched_at = ${punchedAt}::timestamptz,
@@ -1596,7 +1639,7 @@ async function decideCorrection(
         where id = ${replacedId}
       `;
     } else {
-      await sql`
+      const created = await sql<{ id: number }>`
         insert into attendances (
           user_id, company_id, type, punched_at, status, nearest_name, location_source, note,
           late_minutes, overtime_minutes, overtime_status
@@ -1605,7 +1648,9 @@ async function decideCorrection(
           'corrected', 'Đơn đã duyệt', 'manual', ${`Đơn #${row.id}`},
           ${lateMinutes}, ${overtimeMinutes}, ${overtimeStatus}
         )
+        returning id
       `;
+      if (created[0]) undo = { mode: "insert", attendanceId: Number(created[0].id) };
     }
     // Duyệt đơn sửa giờ VÀO sớm hơn giờ vào ca khi ngày đó đã có lượt ra: tính lại tăng ca của lượt ra (chỉ khi chưa được duyệt hay từ chối).
     if (!sunday && row.punch_type === "in" && (replacedId || clock < hmToMinutes(settings.workStart))) {
@@ -1667,7 +1712,8 @@ async function decideCorrection(
     set status = ${decision},
         reviewed_by = ${profile.userId},
         reviewed_at = now(),
-        review_note = ${reviewNote || null}
+        review_note = ${reviewNote || null},
+        undo = ${decision === "approved" && undo ? JSON.stringify(undo) : null}::jsonb
     where id = ${row.id} and status = 'pending'
   `;
   return { ok: true };
@@ -1700,6 +1746,234 @@ async function decideCorrectionGroup(
   for (const mate of mates) await decideCorrection(profile, Number(mate.id), decision, reviewNote);
   return { ok: true };
 }
+
+/**
+ * Tính lại tăng ca của lượt ra cuối ngày từ các lượt chấm và đơn tăng ca hiện có.
+ * Chỉ đụng lượt ra chưa được duyệt/từ chối tăng ca (giống các chỗ tính lại khác).
+ */
+async function recalcDayOvertime(
+  sql: Awaited<ReturnType<typeof getSql>>,
+  companyId: string,
+  userId: string,
+  day: string,
+  settings: ReturnType<typeof readSettings>,
+): Promise<void> {
+  const bounds = dayRange(day);
+  const rows = await sql<{ id: number; type: "in" | "out"; punched_at: unknown; overtime_status: string }>`
+    select id, type, punched_at, overtime_status from attendances
+    where user_id = ${userId}
+      and punched_at >= ${bounds.start}::timestamptz and punched_at < ${bounds.end}::timestamptz
+      and status in ('valid', 'corrected')
+    order by punched_at asc
+  `;
+  const lastOut = [...rows].reverse().find((r) => r.type === "out");
+  if (!lastOut || (lastOut.overtime_status !== "none" && lastOut.overtime_status !== "pending")) return;
+  let minutes: number;
+  let counted: boolean;
+  if (await isHolidayDay(companyId, day)) {
+    minutes = Math.round(
+      sumWorked(rows.map((r) => ({ type: r.type, at: stamp(r.punched_at) })), { schedule: scheduleOf(settings), clip: false }),
+    );
+    counted = minutes > 0;
+  } else {
+    const firstIn = rows.find((r) => r.type === "in");
+    const windows = await otRequestWindows(sql, userId, day);
+    const outClock = vnMinutes(stamp(lastOut.punched_at));
+    const ot = dayOvertime({
+      outClock,
+      firstInClock: firstIn ? vnMinutes(stamp(firstIn.punched_at)) : null,
+      workStart: settings.workStart,
+      workEnd: settings.workEnd,
+      minMinutes: settings.overtimeMinMinutes,
+      coveredMinutes: requestCoverage(windows, settings.workEnd, outClock),
+    });
+    minutes = ot.minutes;
+    counted = ot.counted;
+  }
+  await sql`
+    update attendances
+    set overtime_minutes = ${minutes}, overtime_status = ${counted ? "pending" : "none"}
+    where id = ${lastOut.id} and overtime_status in ('none', 'pending')
+  `;
+}
+
+/** Quản trị tự thu hồi đơn của mình: cùng quy tắc với lúc duyệt (selfAllowed chỉ có ở đơn sửa công khi công ty bật). */
+async function assertMaySelfRevoke(profile: ProfileCtx, ownerId: string, selfAllowed: boolean): Promise<void> {
+  if (ownerId !== profile.userId || selfAllowed) return;
+  const only = await isOnlyReviewer(profile.companyId, profile.userId);
+  if (!only) throw new Error("Không tự thu hồi đơn của mình");
+}
+
+const REVOKE_PREFIX = "Thu hồi sau khi duyệt: ";
+
+/**
+ * Thu hồi một đơn sửa công ĐÃ DUYỆT (quản trị nhận ra nhầm): trả bảng chấm công về như trước khi duyệt, đơn chuyển thành "từ chối".
+ * Đơn duyệt từ trước khi có cột undo thì suy ra từ ghi chú "Đơn #id" trên dòng chấm công.
+ */
+async function revokeCorrection(profile: ProfileCtx, id: number, reason: string): Promise<void> {
+  const sql = await getSql();
+  const rows = await sql<{
+    id: number; user_id: string; attendance_date: unknown; punch_type: "in" | "out"; status: string; undo: unknown;
+  }>`
+    select id, user_id, attendance_date, punch_type, status, undo
+    from correction_requests where id = ${id} and company_id = ${profile.companyId}
+  `;
+  const row = rows[0];
+  if (!row || row.status !== "approved") throw new Error("Đơn này không còn ở trạng thái đã duyệt");
+  const settings = readSettings((await sql<{ settings: unknown }>`select settings from companies where id = ${profile.companyId}`)[0]?.settings);
+  await assertMaySelfRevoke(profile, row.user_id, profile.role === "admin" && settings.adminSelfCorrect);
+  const day = dateOnly(row.attendance_date);
+  await assertMonthOpen(profile.companyId, day);
+  const tag = `Đơn #${row.id}`;
+  const bounds = dayRange(day);
+
+  let undo: CorrectionUndo | null = null;
+  if (row.undo) {
+    try {
+      undo = (typeof row.undo === "string" ? JSON.parse(row.undo) : row.undo) as CorrectionUndo;
+    } catch {
+      undo = null;
+    }
+  }
+  if (!undo) {
+    // Đơn cũ: tìm dòng chấm công do đơn này tạo/sửa theo ghi chú.
+    const found = await sql<{ id: number; note: string | null }>`
+      select id, note from attendances
+      where user_id = ${row.user_id} and status = 'corrected' and type = ${row.punch_type}
+        and punched_at >= ${bounds.start}::timestamptz and punched_at < ${bounds.end}::timestamptz
+        and (note = ${tag} or note like ${`${tag} (%`})
+      limit 1
+    `;
+    const hit = found[0];
+    if (!hit) {
+      throw new Error("Không tìm thấy dòng chấm công do đơn này tạo ra (có thể đã bị đơn khác thay). Hãy thu hồi đơn mới hơn của ngày này trước.");
+    }
+    const was = /sửa từ (\d{2}:\d{2})/.exec(hit.note ?? "");
+    if (!was) {
+      undo = { mode: "insert", attendanceId: Number(hit.id) };
+    } else {
+      const clock = hmToMinutes(was[1]);
+      const holiday = await isHolidayDay(profile.companyId, day);
+      undo = {
+        mode: "replace",
+        attendanceId: Number(hit.id),
+        prev: {
+          punchedAt: new Date(`${day}T${was[1]}:00+07:00`).toISOString(),
+          status: "valid",
+          nearestName: null,
+          locationSource: "gps",
+          note: null,
+          lateMinutes: row.punch_type === "in" && !holiday ? Math.max(0, clock - shiftStartMinutes(settings, clock)) : 0,
+          overtimeMinutes: 0,
+          overtimeStatus: "none",
+        },
+      };
+    }
+  }
+
+  // Dòng chấm công phải còn nguyên như lúc đơn này tạo ra; nếu đã bị đơn khác thay thì thu hồi sẽ làm hỏng giờ.
+  const current = await sql<{ id: number; note: string | null }>`select id, note from attendances where id = ${undo.attendanceId}`;
+  if (!current[0] || !(current[0].note === tag || (current[0].note ?? "").startsWith(`${tag} (`))) {
+    throw new Error("Dòng chấm công này đã bị đơn khác thay hoặc đã bị sửa. Hãy thu hồi đơn mới hơn của ngày này trước.");
+  }
+
+  if (undo.mode === "insert") {
+    await sql`delete from attendances where id = ${undo.attendanceId}`;
+  } else {
+    const prev = undo.prev;
+    await sql`
+      update attendances
+      set punched_at = ${prev.punchedAt}::timestamptz,
+          status = ${prev.status},
+          nearest_name = ${prev.nearestName},
+          location_source = ${prev.locationSource},
+          note = ${prev.note},
+          late_minutes = ${prev.lateMinutes},
+          overtime_minutes = ${prev.overtimeMinutes},
+          overtime_status = ${prev.overtimeStatus}
+      where id = ${undo.attendanceId}
+    `;
+  }
+  await sql`
+    update correction_requests
+    set status = 'rejected', reviewed_by = ${profile.userId}, reviewed_at = now(),
+        review_note = ${REVOKE_PREFIX + reason}, undo = null
+    where id = ${row.id} and status = 'approved'
+  `;
+  await recalcDayOvertime(sql, profile.companyId, row.user_id, day, settings);
+}
+
+/** Thu hồi đơn sửa công đã duyệt; đơn "vào + ra" thu hồi cả hai dòng (giờ ra trước, giờ vào sau). */
+async function revokeCorrectionGroup(profile: ProfileCtx, id: number, reason: string): Promise<void> {
+  const sql = await getSql();
+  const base = await sql<{ group_id: string | null }>`
+    select group_id from correction_requests where id = ${id} and company_id = ${profile.companyId}
+  `;
+  if (!base[0]) throw new Error("Không tìm thấy đơn");
+  if (!base[0].group_id) return revokeCorrection(profile, id, reason);
+  const mates = await sql<{ id: number }>`
+    select id from correction_requests
+    where group_id = ${base[0].group_id} and company_id = ${profile.companyId} and status = 'approved'
+    order by case punch_type when 'out' then 0 else 1 end, id
+  `;
+  if (mates.length === 0) throw new Error("Đơn này không còn ở trạng thái đã duyệt");
+  for (const mate of mates) await revokeCorrection(profile, Number(mate.id), reason);
+}
+
+/**
+ * Thu hồi một đơn ĐÃ DUYỆT khi quản trị nhận ra nhầm: đơn chuyển thành "từ chối" kèm lý do, mọi tác động của đơn được hoàn lại.
+ * Dùng cho đơn sửa công, nghỉ phép và tăng ca. Tháng đã chốt công thì không thu hồi được (mở khóa trước).
+ */
+export const revokeApproval = createServerFn({ method: "POST" })
+  .validator((input: { kind: "correction" | "leave" | "otreq"; id: number; reason: string }) => {
+    const id = Number(input.id);
+    if (!Number.isInteger(id) || id <= 0) throw new Error("Đơn không hợp lệ");
+    if (input.kind !== "correction" && input.kind !== "leave" && input.kind !== "otreq") throw new Error("Loại đơn không hợp lệ");
+    const reason = (input.reason ?? "").trim().slice(0, 250);
+    if (reason.length < 3) throw new Error("Cần ghi lý do thu hồi");
+    return { kind: input.kind, id, reason };
+  })
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const profile = await requireProfile(context.userId);
+    if (!canReview(profile.role)) throw new Error("Bạn không có quyền thu hồi đơn");
+    if (data.kind === "correction") {
+      await revokeCorrectionGroup(profile, data.id, data.reason);
+      return { ok: true };
+    }
+    const sql = await getSql();
+    if (data.kind === "leave") {
+      const rows = await sql<{ user_id: string; leave_date: unknown; status: string }>`
+        select user_id, leave_date, status from leave_requests where id = ${data.id} and company_id = ${profile.companyId}
+      `;
+      const row = rows[0];
+      if (!row || row.status !== "approved") throw new Error("Đơn này không còn ở trạng thái đã duyệt");
+      await assertMaySelfRevoke(profile, row.user_id, false);
+      await assertMonthOpen(profile.companyId, dateOnly(row.leave_date));
+      await sql`
+        update leave_requests
+        set status = 'rejected', reviewed_by = ${profile.userId}, reviewed_at = now(), review_note = ${REVOKE_PREFIX + data.reason}
+        where id = ${data.id} and status = 'approved'
+      `;
+      return { ok: true };
+    }
+    const rows = await sql<{ user_id: string; work_date: unknown; status: string }>`
+      select user_id, work_date, status from overtime_requests where id = ${data.id} and company_id = ${profile.companyId}
+    `;
+    const row = rows[0];
+    if (!row || row.status !== "approved") throw new Error("Đơn này không còn ở trạng thái đã duyệt");
+    await assertMaySelfRevoke(profile, row.user_id, false);
+    const day = dateOnly(row.work_date);
+    await assertMonthOpen(profile.companyId, day);
+    await sql`
+      update overtime_requests
+      set status = 'rejected', reviewed_by = ${profile.userId}, reviewed_at = now(), review_note = ${REVOKE_PREFIX + data.reason}
+      where id = ${data.id} and status = 'approved'
+    `;
+    const companies = await sql<{ settings: unknown }>`select settings from companies where id = ${profile.companyId}`;
+    await recalcDayOvertime(sql, profile.companyId, row.user_id, day, readSettings(companies[0]?.settings));
+    return { ok: true };
+  });
 
 export const reviewCorrection = createServerFn({ method: "POST" })
   .validator((input: { id: number; decision: "approved" | "rejected"; reviewNote: string }) => {

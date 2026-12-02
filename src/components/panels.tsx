@@ -2091,7 +2091,7 @@ function OvertimeSection({ canReview, userId, settings, onChanged }: { canReview
       return;
     }
     if (tooShort) {
-      setError(`Chỉ tính giờ nghỉ trưa (${settings.lunchStart}–${settings.lunchEnd}) và sau ${settings.workEnd}. Hiện mới được ${minutesToHm(counted)}, cần từ ${settings.overtimeMinMinutes} phút trở lên.`);
+      setError(`Chỉ tính giờ nghỉ trưa (${settings.lunchStart}–${settings.lunchEnd}), trước ${settings.workStart} và sau ${settings.workEnd}. Hiện mới được ${minutesToHm(counted)}, cần từ ${settings.overtimeMinMinutes} phút trở lên.`);
       return;
     }
     setConfirming(true);
@@ -2215,7 +2215,7 @@ function OvertimeSection({ canReview, userId, settings, onChanged }: { canReview
             {ready ? (
               <p className={`rounded-lg px-3 py-2 text-sm ${tooShort ? "bg-clay/15 text-clay" : "bg-ok/15 text-ok"}`}>
                 {tooShort
-                  ? `Được tính ${minutesToHm(counted)}. Cần từ ${settings.overtimeMinMinutes} phút trở lên, chỉ tính giờ nghỉ trưa và sau ${settings.workEnd}.`
+                  ? `Được tính ${minutesToHm(counted)}. Cần từ ${settings.overtimeMinMinutes} phút trở lên, chỉ tính giờ nghỉ trưa, trước ${settings.workStart} và sau ${settings.workEnd}.`
                   : `Được tính ${hmText(counted)} tăng ca nếu được duyệt.`}
               </p>
             ) : (

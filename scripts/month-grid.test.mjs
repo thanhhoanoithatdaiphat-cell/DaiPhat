@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildCell, countableOvertime, dayOvertime, monthDayKeys, requestCoverage, summarize, weekdayOf, workedMinutes } from "../src/lib/month-grid.ts";
+import { buildCell, countableOvertime, dayOvertime, monthDayKeys, requestCoverage, requestEarlyCoverage, summarize, weekdayOf, workedMinutes } from "../src/lib/month-grid.ts";
 
 const hm = (iso) => iso.slice(11, 16);
 const p = (type, at, extra = {}) => ({
@@ -121,12 +121,14 @@ test("giờ làm trừ nghỉ trưa, vào sớm/ra muộn không cộng thêm tr
   assert.equal(c.cong, 1);
 });
 
-test("đơn tăng ca: tính giờ nghỉ trưa và buổi tối, không tính giờ làm", () => {
+test("đơn tăng ca: tính mọi giờ ngoài giờ làm (trưa, sáng sớm, tối), không tính giờ làm", () => {
   const sc = { start: "07:30", end: "17:30", lunchStart: "11:30", lunchEnd: "13:30" };
   assert.equal(countableOvertime("11:30", "13:30", sc), 120); // cả buổi trưa
   assert.equal(countableOvertime("12:00", "13:00", sc), 60);
   assert.equal(countableOvertime("11:00", "14:00", sc), 120); // phần trong ca không tính
-  assert.equal(countableOvertime("06:30", "07:30", sc), 0); // trước giờ vào ca: không tính
+  assert.equal(countableOvertime("06:30", "07:30", sc), 60); // trước giờ vào ca: tính
+  assert.equal(countableOvertime("00:01", "02:30", sc), 149); // làm khuya qua nửa đêm, xin cho ngày hôm sau
+  assert.equal(countableOvertime("05:00", "09:00", sc), 150); // chỉ phần trước 07:30 tính, 07:30–09:00 là giờ làm
   assert.equal(countableOvertime("17:30", "20:00", sc), 150); // buổi tối sau giờ ra ca: tính khi chưa chấm ra muộn hơn
   assert.equal(countableOvertime("13:30", "12:00", sc), 0);
 });
@@ -282,4 +284,21 @@ test("không tính trùng theo thứ tự ngược: chấm ra 19:00 trước, sa
   assert.equal(out.minutes, 90);
   assert.equal(req, 120);
   assert.equal(out.minutes + req, 210); // 17:30 → 21:00, không dư không thiếu
+});
+
+// ---- Đơn tăng ca sáng sớm / khuya ----
+test("đơn sáng sớm trừ phần đã chấm vào sớm, không tính hai lần", () => {
+  assert.equal(countableOvertime("06:00", "07:30", sched, null, mm("06:30")), 30); // 06:30–07:30 đã tính ở lượt ra
+  assert.equal(countableOvertime("06:00", "07:30", sched, null, mm("07:45")), 90); // vào sau giờ vào ca: không có phần vào sớm
+  assert.equal(countableOvertime("06:00", "07:30", sched, null, null), 90);
+  assert.equal(requestEarlyCoverage([{ start: "06:00", end: "07:30" }], "07:30", mm("06:30")), 60);
+  assert.equal(requestEarlyCoverage([{ start: "06:00", end: "07:30" }], "07:30", mm("07:45")), 0);
+  assert.equal(requestEarlyCoverage([{ start: "04:00", end: "05:00" }], "07:30", mm("06:30")), 0);
+  // Gửi đơn 06:00–07:30 TRƯỚC khi chấm (đơn tính đủ 90 phút), sau đó chấm vào 06:30: lượt ra bỏ phần 06:30–07:30 đã nằm trong đơn
+  const covered = requestEarlyCoverage([{ start: "06:00", end: "07:30" }], "07:30", mm("06:30"));
+  const r = dayOvertime({ outClock: mm("17:30"), firstInClock: mm("06:30"), workStart: "07:30", workEnd: "17:30", minMinutes: 30, coveredEarlyMinutes: covered });
+  assert.equal(r.counted, false);
+  assert.equal(r.minutes, 0);
+  // Không có đơn thì lượt ra tự tính đủ 60 phút vào sớm
+  assert.equal(dayOvertime({ outClock: mm("17:30"), firstInClock: mm("06:30"), workStart: "07:30", workEnd: "17:30", minMinutes: 30 }).minutes, 60);
 });

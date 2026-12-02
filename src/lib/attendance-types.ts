@@ -163,7 +163,7 @@ export type OvertimeRequestRow = {
   workDate: string;
   startTime: string;
   endTime: string;
-  /** Số phút được tính (phần trong giờ nghỉ trưa và phần buổi tối sau giờ ra ca). */
+  /** Số phút được tính (phần ngoài giờ làm: giờ nghỉ trưa, sáng sớm trước giờ vào ca, buổi tối sau giờ ra ca). */
   minutes: number;
   note: string;
   status: "pending" | "approved" | "rejected";

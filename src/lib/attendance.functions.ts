@@ -33,6 +33,7 @@ import {
   dayOvertime,
   monthDayKeys,
   requestCoverage,
+  requestEarlyCoverage,
   summarize,
   workedMinutes as sumWorked,
   type MonthPunch,
@@ -1211,6 +1212,7 @@ export const punch = createServerFn({ method: "POST" })
           workEnd: settings.workEnd,
           minMinutes: settings.overtimeMinMinutes,
           coveredMinutes: requestCoverage(otWindows, settings.workEnd, clock),
+          coveredEarlyMinutes: firstInAt ? requestEarlyCoverage(otWindows, settings.workStart, vnMinutes(firstInAt)) : 0,
         });
         overtimeMinutes = ot.minutes;
         overtimeStatus = ot.counted ? "pending" : "none";
@@ -1596,6 +1598,7 @@ async function decideCorrection(
         workEnd: settings.workEnd,
         minMinutes: settings.overtimeMinMinutes,
         coveredMinutes: requestCoverage(windows, settings.workEnd, clock),
+        coveredEarlyMinutes: firstInAt ? requestEarlyCoverage(windows, settings.workStart, vnMinutes(firstInAt)) : 0,
       });
       overtimeMinutes = ot.minutes;
       overtimeStatus = ot.counted ? "pending" : "none";
@@ -1676,6 +1679,7 @@ async function decideCorrection(
           workEnd: settings.workEnd,
           minMinutes: settings.overtimeMinMinutes,
           coveredMinutes: requestCoverage(windows, settings.workEnd, outClock),
+          coveredEarlyMinutes: firstInAt ? requestEarlyCoverage(windows, settings.workStart, vnMinutes(firstInAt)) : 0,
         });
         await sql`
           update attendances
@@ -1786,6 +1790,7 @@ async function recalcDayOvertime(
       workEnd: settings.workEnd,
       minMinutes: settings.overtimeMinMinutes,
       coveredMinutes: requestCoverage(windows, settings.workEnd, outClock),
+      coveredEarlyMinutes: firstIn ? requestEarlyCoverage(windows, settings.workStart, vnMinutes(stamp(firstIn.punched_at))) : 0,
     });
     minutes = ot.minutes;
     counted = ot.counted;
@@ -3219,10 +3224,21 @@ export const createOvertimeRequest = createServerFn({ method: "POST" })
       limit 1
     `;
     const outClock = lastOut[0] ? vnMinutes(stamp(lastOut[0].punched_at)) : null;
-    const minutes = countableOvertime(data.startTime, data.endTime, scheduleOf(settings), outClock);
+    const firstInRows = await sql<{ punched_at: unknown }>`
+      select punched_at from attendances
+      where user_id = ${profile.userId} and type = 'in'
+        and punched_at >= ${bounds.start}::timestamptz and punched_at < ${bounds.end}::timestamptz
+        and status in ('valid', 'corrected')
+      order by punched_at asc
+      limit 1
+    `;
+    const firstInClock = firstInRows[0] ? vnMinutes(stamp(firstInRows[0].punched_at)) : null;
+    const minutes = countableOvertime(data.startTime, data.endTime, scheduleOf(settings), outClock, firstInClock);
     if (minutes < settings.overtimeMinMinutes) {
+      const coveredLate = outClock != null && outClock > hmToMinutes(settings.workEnd);
+      const coveredEarly = firstInClock != null && firstInClock < hmToMinutes(settings.workStart);
       throw new Error(
-        `Đơn tăng ca chỉ tính phần giờ nghỉ trưa (${settings.lunchStart}–${settings.lunchEnd}) và phần buổi tối sau ${settings.workEnd}. Phần trong giờ làm đã tính công${outClock != null && outClock > hmToMinutes(settings.workEnd) ? `, phần từ ${settings.workEnd} đến lúc bạn chấm ra (${minutesToHm(outClock)}) đã được tính ở lượt ra` : ""}. Cần từ ${settings.overtimeMinMinutes} phút trở lên.`,
+        `Đơn tăng ca chỉ tính phần ngoài giờ làm: giờ nghỉ trưa (${settings.lunchStart}–${settings.lunchEnd}), trước ${settings.workStart} và sau ${settings.workEnd}. Phần trong giờ làm đã tính công${coveredLate ? `, phần từ ${settings.workEnd} đến lúc bạn chấm ra (${minutesToHm(outClock)}) đã được tính ở lượt ra` : ""}${coveredEarly ? `, phần từ lúc bạn chấm vào (${minutesToHm(firstInClock)}) đến ${settings.workStart} đã được tính ở lượt ra` : ""}. Cần từ ${settings.overtimeMinMinutes} phút trở lên.`,
       );
     }
     const clash = await sql<{ start_time: string; end_time: string }>`

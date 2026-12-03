@@ -62,6 +62,7 @@ const DEFAULT_SETTINGS: Settings = {
   deviceLock: true,
   gpsGuard: false,
   adminSelfCorrect: false,
+  adminSelfOvertime: true,
 };
 
 type ProfileDb = {
@@ -139,6 +140,7 @@ function readSettings(raw: unknown): Settings {
     deviceLock: obj.deviceLock !== false,
     gpsGuard: obj.gpsGuard === true,
     adminSelfCorrect: obj.adminSelfCorrect === true,
+    adminSelfOvertime: obj.adminSelfOvertime !== false,
   };
 }
 
@@ -1967,7 +1969,8 @@ export const revokeApproval = createServerFn({ method: "POST" })
     `;
     const row = rows[0];
     if (!row || row.status !== "approved") throw new Error("Đơn này không còn ở trạng thái đã duyệt");
-    await assertMaySelfRevoke(profile, row.user_id, false);
+    const otSettings = readSettings((await sql<{ settings: unknown }>`select settings from companies where id = ${profile.companyId}`)[0]?.settings);
+    await assertMaySelfRevoke(profile, row.user_id, profile.role === "admin" && otSettings.adminSelfOvertime);
     const day = dateOnly(row.work_date);
     await assertMonthOpen(profile.companyId, day);
     await sql`
@@ -3250,11 +3253,21 @@ export const createOvertimeRequest = createServerFn({ method: "POST" })
         throw new Error(`Đã có đơn tăng ca ${c.start_time}–${c.end_time} trùng giờ này`);
       }
     }
-    await sql`
+    const created = await sql<{ id: number }>`
       insert into overtime_requests (user_id, company_id, work_date, start_time, end_time, minutes, note)
       values (${profile.userId}, ${profile.companyId}, ${data.workDate}::date, ${data.startTime}, ${data.endTime}, ${minutes}, ${data.note})
+      returning id
     `;
-    return { ok: true, minutes };
+    // Quản trị tự duyệt đơn tăng ca của mình (khi công ty bật): duyệt ngay, ghi rõ trong ghi chú duyệt.
+    if (profile.role === "admin" && settings.adminSelfOvertime && created[0]) {
+      await sql`
+        update overtime_requests
+        set status = 'approved', reviewed_by = ${profile.userId}, reviewed_at = now(), review_note = 'Quản trị tự duyệt tăng ca'
+        where id = ${created[0].id} and status = 'pending'
+      `;
+      return { ok: true, minutes, autoApproved: true };
+    }
+    return { ok: true, minutes, autoApproved: false };
   });
 
 export const listOvertimeRequests = createServerFn({ method: "GET" })
@@ -3312,8 +3325,12 @@ export const reviewOvertimeRequest = createServerFn({ method: "POST" })
     const row = rows[0];
     if (!row || row.status !== "pending") throw new Error("Đơn không còn chờ duyệt");
     if (row.user_id === profile.userId) {
-      const only = await isOnlyReviewer(profile.companyId, profile.userId);
-      if (!only) throw new Error("Không tự duyệt đơn của mình");
+      const companies = await sql<{ settings: unknown }>`select settings from companies where id = ${profile.companyId}`;
+      const selfAllowed = profile.role === "admin" && readSettings(companies[0]?.settings).adminSelfOvertime;
+      if (!selfAllowed) {
+        const only = await isOnlyReviewer(profile.companyId, profile.userId);
+        if (!only) throw new Error("Không tự duyệt đơn của mình");
+      }
     }
     if (data.decision === "approved") await assertMonthOpen(profile.companyId, dateOnly(row.work_date));
     await sql`

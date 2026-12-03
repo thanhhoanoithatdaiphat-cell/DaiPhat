@@ -2105,7 +2105,7 @@ function OvertimeSection({ canReview, userId, settings, onChanged }: { canReview
       const res = await createOvertimeRequest({ data: { workDate: date, startTime: from, endTime: to, note: note.trim().length >= 3 ? note.trim() : fallback } });
       setNote("");
       setConfirming(false);
-      setSent(`Đã gửi đơn, được tính ${hmText(res.minutes)}.`);
+      setSent(res.autoApproved ? `Đã gửi và tự duyệt, được tính ${hmText(res.minutes)} tăng ca.` : `Đã gửi đơn, được tính ${hmText(res.minutes)}.`);
       await load();
       await onChanged();
     } catch (err) {
@@ -2907,6 +2907,13 @@ export function SettingsForm({ data, onChanged }: { data: WorkspaceData; onChang
         <span>
           Quản trị được tự sửa công của mình
           <span className="block text-xs text-muted">Bật: đơn sửa công của quản trị được duyệt ngay, không cần người khác duyệt. Lịch sử vẫn ghi “Quản trị tự sửa công”. Tắt: quản trị cũng phải nhờ người duyệt khác.</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-3 text-sm">
+        <input className="mt-1" type="checkbox" checked={settings.adminSelfOvertime} onChange={(e) => setSettings({ ...settings, adminSelfOvertime: e.target.checked })} />
+        <span>
+          Quản trị được tự duyệt đơn tăng ca của mình
+          <span className="block text-xs text-muted">Bật: đơn tăng ca của quản trị được duyệt ngay khi gửi, ghi “Quản trị tự duyệt tăng ca”. Tắt: quản trị cũng phải nhờ người duyệt khác.</span>
         </span>
       </label>
       {error ? <p className="text-sm text-clay">{error}</p> : null}

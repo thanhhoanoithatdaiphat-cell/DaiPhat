@@ -33,6 +33,8 @@ export type Settings = {
   gpsGuard: boolean;
   /** Quản trị được tự sửa công của chính mình: đơn sửa công của quản trị được duyệt ngay, không cần người khác duyệt. */
   adminSelfCorrect: boolean;
+  /** Quản trị được tự duyệt đơn tăng ca của chính mình: đơn của quản trị được duyệt ngay khi gửi. */
+  adminSelfOvertime: boolean;
 };
 
 export type LocationRow = {

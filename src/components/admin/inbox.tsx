@@ -35,7 +35,9 @@ export function InboxView({ ctx }: { ctx: AdminCtx }) {
   const selfId = data.profile.userId;
   // Quản trị được tự duyệt đơn sửa công của mình khi công ty bật trong Cài đặt (các loại đơn khác vẫn cần người khác).
   const selfCorrect = data.profile.role === "admin" && data.settings.adminSelfCorrect;
-  const isBlockedSelf = (item: Item) => item.userId === selfId && !(item.kind === "correction" && selfCorrect);
+  const selfOvertime = data.profile.role === "admin" && data.settings.adminSelfOvertime;
+  const isBlockedSelf = (item: Item) =>
+    item.userId === selfId && !(item.kind === "correction" && selfCorrect) && !(item.kind === "otreq" && selfOvertime);
   const [tab, setTab] = useState<Tab>("all");
   const [cursor, setCursor] = useState(0);
   const [checked, setChecked] = useState<Set<string>>(new Set());

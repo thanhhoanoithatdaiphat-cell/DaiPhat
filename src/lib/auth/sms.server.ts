@@ -35,6 +35,7 @@ export async function sendSms(phone84: string, content: string): Promise<void> {
   });
   const json = (await res.json().catch(() => null)) as { status?: string; message?: string; code?: string } | null;
   if (!res.ok || json?.status !== "success") {
-    throw new Error(`SpeedSMS lỗi: ${json?.message ?? json?.code ?? res.status}`);
+    throw new Error(`SpeedSMS lỗi (HTTP ${res.status}, sms_type=${body.sms_type}): ${JSON.stringify(json)}`);
   }
+  console.log("[sms] SpeedSMS nhận tin:", JSON.stringify(json));
 }

@@ -107,7 +107,12 @@ export const auth = betterAuth({
           select count(*)::int as n from "verification"
           where "identifier" = ${`${phone}-request-password-reset`} and "createdAt" > now() - interval '1 hour'`;
         if (Number(rows[0]?.n ?? 0) > 3) return;
-        await sendSms(phone, `VaoCa: Ma xac nhan dat lai mat khau la ${code}. Het han sau 5 phut. Khong chia se ma nay.`);
+        try {
+          await sendSms(phone, `VaoCa: Ma xac nhan dat lai mat khau la ${code}. Het han sau 5 phut. Khong chia se ma nay.`);
+        } catch (err) {
+          // Better Auth nuốt lỗi ở đây (giao diện vẫn báo "đã gửi"), nên phải tự ghi log để xem trong Vercel → Logs.
+          console.error(`[sms] Gửi mã đặt lại mật khẩu tới ***${phone.slice(-3)} thất bại:`, err instanceof Error ? err.message : err);
+        }
       },
     }),
     // Phải đứng cuối để đẩy Set-Cookie vào response của TanStack Start.

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { InstallApp } from "@/components/install-app";
 import { authClient, authEnabled } from "@/lib/auth/client";
 import { errorText, primaryBtn } from "@/components/ui";
@@ -19,6 +19,45 @@ function mapAuthError(message: string | undefined): string {
   return text || "Không vào được.";
 }
 
+// Nhớ bước "nhập mã SMS" để khi người dùng chuyển sang app Tin nhắn lấy mã rồi quay lại
+// (trình duyệt điện thoại hay tải lại trang / thu hồi tab) thì không phải làm lại từ đầu.
+// Chỉ lưu số điện thoại + thời điểm xin mã; KHÔNG lưu mã OTP hay mật khẩu.
+const RESET_KEY = "vaoca.reset-flow";
+const OTP_TTL_MS = 5 * 60 * 1000; // khớp expiresIn: 300 của server
+const RESEND_AFTER_S = 60;
+
+function saveResetFlow(phone: string) {
+  try {
+    localStorage.setItem(RESET_KEY, JSON.stringify({ phone, at: Date.now() }));
+  } catch {
+    /* trình duyệt chặn lưu trữ: bỏ qua */
+  }
+}
+
+function clearResetFlow() {
+  try {
+    localStorage.removeItem(RESET_KEY);
+  } catch {
+    /* bỏ qua */
+  }
+}
+
+function readResetFlow(): { phone: string; at: number } | null {
+  try {
+    const raw = localStorage.getItem(RESET_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { phone?: unknown; at?: unknown };
+    if (typeof data.phone !== "string" || typeof data.at !== "number") return null;
+    if (Date.now() - data.at > OTP_TTL_MS) {
+      clearResetFlow();
+      return null;
+    }
+    return { phone: data.phone, at: data.at };
+  } catch {
+    return null;
+  }
+}
+
 export function AuthPanel() {
   const [mode, setMode] = useState<"in" | "up" | "reset">("in");
   const [step, setStep] = useState<"phone" | "code">("phone");
@@ -30,6 +69,52 @@ export function AuthPanel() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+
+  // Quay lại sau khi đi lấy mã: khôi phục thẳng bước nhập mã.
+  useEffect(() => {
+    const saved = readResetFlow();
+    if (!saved) return;
+    setMode("reset");
+    setStep("code");
+    setPhone(saved.phone);
+    setNotice("Nhập mã 6 số trong tin nhắn SMS và mật khẩu mới.");
+    setCooldown(Math.max(0, RESEND_AFTER_S - Math.floor((Date.now() - saved.at) / 1000)));
+  }, []);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(id);
+  }, [cooldown]);
+
+  async function requestCode(normalized: string) {
+    const sent = await authClient.$fetch("/phone-number/request-password-reset", {
+      method: "POST",
+      body: { phoneNumber: normalized },
+    });
+    if (sent.error) throw new Error(sent.error.message);
+    saveResetFlow(normalized);
+    setCooldown(RESEND_AFTER_S);
+  }
+
+  async function onResend() {
+    setError("");
+    const normalized = normalizeVnPhone(phone);
+    if (!normalized) {
+      setError("Số điện thoại chưa đúng.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await requestCode(normalized);
+      setCode("");
+      setNotice("Đã gửi lại mã. Mỗi số nhận tối đa 3 mã mỗi giờ.");
+    } catch (err) {
+      setError(errorText(err));
+    }
+    setBusy(false);
+  }
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -43,11 +128,7 @@ export function AuthPanel() {
     try {
       if (mode === "reset") {
         if (step === "phone") {
-          const sent = await authClient.$fetch("/phone-number/request-password-reset", {
-            method: "POST",
-            body: { phoneNumber: normalized },
-          });
-          if (sent.error) throw new Error(sent.error.message);
+          await requestCode(normalized);
           setStep("code");
           setNotice("Nếu số này đã có tài khoản, mã 6 số sẽ được gửi qua SMS.");
           setBusy(false);
@@ -62,6 +143,7 @@ export function AuthPanel() {
           setBusy(false);
           return;
         }
+        clearResetFlow();
         setMode("in");
         setStep("phone");
         setCode("");
@@ -105,10 +187,10 @@ export function AuthPanel() {
   return (
     <div className="flex flex-1 flex-col">
       <div className="flex gap-6 border-b border-line">
-        <ModeButton active={mode === "in"} onClick={() => { setMode("in"); setError(""); setNotice(""); }}>
+        <ModeButton active={mode === "in"} onClick={() => { clearResetFlow(); setMode("in"); setStep("phone"); setError(""); setNotice(""); }}>
           Đăng nhập
         </ModeButton>
-        <ModeButton active={mode === "up"} onClick={() => { setMode("up"); setError(""); setNotice(""); }}>
+        <ModeButton active={mode === "up"} onClick={() => { clearResetFlow(); setMode("up"); setStep("phone"); setError(""); setNotice(""); }}>
           Tạo tài khoản
         </ModeButton>
       </div>
@@ -180,8 +262,18 @@ export function AuthPanel() {
           </button>
         ) : null}
         {mode === "reset" ? (
-          <button type="button" className="self-start text-sm text-muted underline" onClick={() => { setMode("in"); setStep("phone"); setError(""); setNotice(""); }}>
+          <button type="button" className="self-start text-sm text-muted underline" onClick={() => { clearResetFlow(); setMode("in"); setStep("phone"); setError(""); setNotice(""); }}>
             Quay lại đăng nhập
+          </button>
+        ) : null}
+        {mode === "reset" && step === "code" ? (
+          <button
+            type="button"
+            className="self-start text-sm font-semibold text-ink underline disabled:text-muted disabled:no-underline"
+            onClick={onResend}
+            disabled={busy || cooldown > 0}
+          >
+            {cooldown > 0 ? `Gửi lại mã sau ${cooldown}s` : "Gửi lại mã"}
           </button>
         ) : null}
         {notice ? <p className="text-sm text-ok">{notice}</p> : null}

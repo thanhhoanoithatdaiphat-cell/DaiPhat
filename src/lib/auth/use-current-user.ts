@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { authClient } from "./client";
 
 export type AppUser = {
@@ -15,7 +15,13 @@ export type CurrentUserState = {
 };
 
 export function useCurrentUserState(): CurrentUserState {
-  const { data, isPending } = authClient.useSession();
+  const { data, isPending: rawPending } = authClient.useSession();
+  // Better Auth đặt isPending=true cả khi tải lại phiên lúc người dùng quay lại tab (data đang là null
+  // vì chưa đăng nhập). Nếu dùng thẳng thì màn "Đang mở ca…" thay thế form và form mất hết chữ đã nhập.
+  // Chỉ coi là "đang tải" ở lần tải đầu tiên.
+  const settled = useRef(false);
+  if (!rawPending) settled.current = true;
+  const isPending = rawPending && !settled.current;
   const id = data?.user.id;
   const displayName = data?.user.name ?? null;
   const primaryEmail = data?.user.email ?? null;

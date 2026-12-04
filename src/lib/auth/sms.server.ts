@@ -17,25 +17,29 @@ export async function sendSms(phone84: string, content: string): Promise<void> {
     console.log(`[sms:dev] gửi tới ${phone84}: ${content}`);
     return;
   }
-  const body: Record<string, unknown> = {
-    to: [phone84],
+  // Gọi đúng kiểu GET mà tài liệu SpeedSMS mô tả: access-token, to, content, type (+ sender nếu có).
+  const params = new URLSearchParams({
+    "access-token": token,
+    to: phone84,
     content,
-    sms_type: Number(process.env.SMS_TYPE) || 2,
-  };
-  const sender = process.env.SMS_SENDER?.trim();
-  if (sender) body.sender = sender;
-
-  const res = await fetch(ENDPOINT, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Basic ${Buffer.from(`${token}:x`).toString("base64")}`,
-    },
-    body: JSON.stringify(body),
+    type: String(Number(process.env.SMS_TYPE) || 2),
   });
-  const json = (await res.json().catch(() => null)) as { status?: string; message?: string; code?: string } | null;
+  const sender = process.env.SMS_SENDER?.trim();
+  if (sender) params.set("sender", sender);
+
+  const res = await fetch(`${ENDPOINT}?${params.toString()}`, { method: "GET" });
+  const json = (await res.json().catch(() => null)) as {
+    status?: string;
+    code?: string;
+    message?: string;
+    data?: { invalidPhone?: unknown[] };
+  } | null;
   if (!res.ok || json?.status !== "success") {
-    throw new Error(`SpeedSMS lỗi (HTTP ${res.status}, sms_type=${body.sms_type}): ${JSON.stringify(json)}`);
+    throw new Error(`SpeedSMS lỗi (HTTP ${res.status}, type=${params.get("type")}): ${JSON.stringify(json)}`);
+  }
+  // SpeedSMS có thể trả "success" nhưng vẫn loại số điện thoại không hợp lệ.
+  if (Array.isArray(json.data?.invalidPhone) && json.data.invalidPhone.length > 0) {
+    throw new Error(`SpeedSMS báo số không hợp lệ: ${JSON.stringify(json)}`);
   }
   console.log("[sms] SpeedSMS nhận tin:", JSON.stringify(json));
 }
